@@ -62,6 +62,7 @@ HTML_PAGE = """<!DOCTYPE html>
       font-size: 14px;
     }
     .btn-add { background: #22c55e; color: #052e16; }
+    .btn-read { background: #a855f7; color: #fff; }
     .btn-borrow { background: #38bdf8; color: #082f49; }
     .btn-return { background: #facc15; color: #422006; }
     .btn-del { background: #ef4444; color: #fff; }
@@ -95,12 +96,13 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
   <div class="container">
     <h1>Library Pro 2</h1>
-    <div class="subtitle">إدارة الكتب والاستعارة بقاعدة بيانات SQLite</div>
+    <div class="subtitle">إدارة الكتب والقراءة والاستعارة بقاعدة بيانات SQLite</div>
 
     <div class="card">
       <form id="addForm" class="row">
         <input id="titleInput" type="text" placeholder="اسم الكتاب (مطلوب)" required />
         <input id="authorInput" type="text" placeholder="اسم المؤلف (اختياري)" />
+        <input id="urlInput" type="url" placeholder="رابط PDF أو قراءة (اختياري)" />
         <button class="btn-add" type="submit">إضافة كتاب</button>
       </form>
     </div>
@@ -128,6 +130,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const addForm = document.getElementById("addForm");
     const titleInput = document.getElementById("titleInput");
     const authorInput = document.getElementById("authorInput");
+    const urlInput = document.getElementById("urlInput");
     const searchInput = document.getElementById("searchInput");
 
     let allBooks = [];
@@ -157,6 +160,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <td>${b.borrowed ? '<span class="badge-out">مستعار</span>' : '<span class="badge-ok">متاح</span>'}</td>
           <td>
             <div class="actions">
+              <button class="btn-read" onclick="readBook('${escapeAttr(b.read_url || '')}')">قراءة</button>
               <button class="${b.borrowed ? 'btn-return' : 'btn-borrow'}" onclick="toggleBorrow(${b.id})">
                 ${b.borrowed ? 'إرجاع' : 'استعارة'}
               </button>
@@ -167,6 +171,14 @@ HTML_PAGE = """<!DOCTYPE html>
       `).join("");
     }
 
+    function readBook(url) {
+      if (!url) {
+        alert("لم يتم إضافة رابط قراءة لهذا الكتاب بعد");
+        return;
+      }
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+
     function escapeHtml(str) {
       return String(str)
         .replace(/&/g, "&amp;")
@@ -175,20 +187,26 @@ HTML_PAGE = """<!DOCTYPE html>
         .replace(/"/g, "&quot;");
     }
 
+    function escapeAttr(str) {
+      return escapeHtml(str).replace(/'/g, "&#39;");
+    }
+
     addForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const title = titleInput.value.trim();
       const author = authorInput.value.trim();
+      const read_url = urlInput.value.trim();
       if (!title) return;
 
       const res = await fetch("/api/books", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, author })
+        body: JSON.stringify({ title, author, read_url })
       });
       if (res.ok) {
         titleInput.value = "";
         authorInput.value = "";
+        urlInput.value = "";
         await loadBooks();
       }
     });
@@ -225,18 +243,23 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
             author TEXT NOT NULL DEFAULT 'غير محدد',
-            borrowed INTEGER NOT NULL DEFAULT 0
+            borrowed INTEGER NOT NULL DEFAULT 0,
+            read_url TEXT NOT NULL DEFAULT ''
         )
         """
     )
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()]
+    if "read_url" not in cols:
+        conn.execute("ALTER TABLE books ADD COLUMN read_url TEXT NOT NULL DEFAULT ''")
+
     count = conn.execute("SELECT COUNT(*) FROM books").fetchone()[0]
     if count == 0:
         conn.executemany(
-            "INSERT INTO books (title, author, borrowed) VALUES (?, ?, ?)",
+            "INSERT INTO books (title, author, borrowed, read_url) VALUES (?, ?, ?, ?)",
             [
-                ("Python Basics", "John Doe", 0),
-                ("Flask Web Dev", "Miguel Grinberg", 0),
-                ("Clean Code", "Robert C. Martin", 1),
+                ("Python Basics", "John Doe", 0, ""),
+                ("Flask Web Dev", "Miguel Grinberg", 0, ""),
+                ("Clean Code", "Robert C. Martin", 1, ""),
             ],
         )
     conn.commit()
@@ -255,12 +278,13 @@ def api_books():
         data = request.get_json(silent=True) or {}
         title = (data.get("title") or "").strip()
         author = (data.get("author") or "غير محدد").strip()
+        read_url = (data.get("read_url") or "").strip()
         if not title:
             conn.close()
             return jsonify({"error": "Title is required"}), 400
         cur = conn.execute(
-            "INSERT INTO books (title, author, borrowed) VALUES (?, ?, 0)",
-            (title, author),
+            "INSERT INTO books (title, author, borrowed, read_url) VALUES (?, ?, 0, ?)",
+            (title, author, read_url),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM books WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -270,6 +294,7 @@ def api_books():
             "title": row["title"],
             "author": row["author"],
             "borrowed": bool(row["borrowed"]),
+            "read_url": row["read_url"],
         }), 201
 
     rows = conn.execute("SELECT * FROM books ORDER BY id DESC").fetchall()
@@ -280,6 +305,7 @@ def api_books():
             "title": r["title"],
             "author": r["author"],
             "borrowed": bool(r["borrowed"]),
+            "read_url": r["read_url"],
         }
         for r in rows
     ]
@@ -303,6 +329,7 @@ def api_borrow_book(book_id):
         "title": updated["title"],
         "author": updated["author"],
         "borrowed": bool(updated["borrowed"]),
+        "read_url": updated["read_url"],
     })
 
 
